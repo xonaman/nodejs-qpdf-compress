@@ -113,6 +113,9 @@ if (existsSync(join(mozjpegDir, 'include', 'jpeglib.h'))) {
   process.exit(1);
 }
 
+// zlib 1.4 renamed the MSVC static archive to libzs.lib.
+const windowsZlibNames = ['libzs.lib', 'zlib.lib', 'zs.lib', 'zlibstatic.lib'];
+
 // on Windows, use vcpkg for zlib (mozjpeg is vendored separately)
 if (process.platform === 'win32') {
   const vcpkgRoot = process.env.VCPKG_ROOT || join(process.env.GITHUB_WORKSPACE || '', 'vcpkg');
@@ -128,7 +131,7 @@ if (process.platform === 'win32') {
     // fallback misses the vcpkg tree, so point qpdf's ZLIB_*_PATH cache vars
     // straight at the vcpkg-installed static zlib (mirrors LIBJPEG_*_PATH).
     const vcpkgInstalled = join(vcpkgRoot, 'installed', triplet);
-    const zlibLib = ['zlib.lib', 'zs.lib', 'zlibstatic.lib']
+    const zlibLib = windowsZlibNames
       .map((n) => join(vcpkgInstalled, 'lib', n))
       .find((p) => existsSync(p));
     cmakeArgs.push(`-DZLIB_H_PATH:PATH=${join(vcpkgInstalled, 'include')}`);
@@ -208,10 +211,8 @@ if (process.platform === 'win32') {
     console.error('vcpkg lib dir not found; checked:', candidateLibDirs);
     process.exit(1);
   }
-  // vcpkg's static zlib lib name varies across versions (zlib.lib / zs.lib /
-  // zlibstatic.lib); copy whichever exists to the zlib.lib name binding.gyp links.
-  const zlibNames = ['zlib.lib', 'zs.lib', 'zlibstatic.lib'];
-  const zlibSrc = zlibNames.map((n) => join(vcpkgLibDir, n)).find((p) => existsSync(p));
+  // Normalize the static archive name for binding.gyp.
+  const zlibSrc = windowsZlibNames.map((n) => join(vcpkgLibDir, n)).find((p) => existsSync(p));
   if (!zlibSrc) {
     console.error(
       `zlib static lib not found in ${vcpkgLibDir}. Contents:`,
