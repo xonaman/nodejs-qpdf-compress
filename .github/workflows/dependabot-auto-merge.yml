@@ -1,7 +1,8 @@
 name: Dependabot auto-merge
 
 on:
-  pull_request:
+  # Use only base-branch code and action pins. Never check out or run PR code here.
+  pull_request_target:
     branches: [main]
     types: [opened, reopened, synchronize, edited, converted_to_draft, ready_for_review]
 
@@ -85,6 +86,7 @@ jobs:
           blocks = re.findall(r"^---\nupdated-dependencies:\n(.*?)^\.\.\.$", message, re.M | re.S)
           require(len(blocks) == 1)
           names = re.findall(r"^- dependency-name: (\S+)$", blocks[0], re.M)
+          names = [name[1:-1] if name[0] in ('"', "'") and name[-1] == name[0] else name for name in names]
           updates = re.findall(r"^Updates `(\S+)` from (\S+) to (\S+)$", message, re.M)
           if not updates and len(names) == 1:
               pairs = re.findall(r"^Bumps .+ from (\S+) to (\S+)\.$", message, re.M)
@@ -120,19 +122,37 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # A queued auto-merge survives a writer push. Wait without granting
-          # permission to merge a future head, then use the atomic SHA guard.
+          # pull_request_target runs against the trusted base, so the gate does
+          # not contribute a pending check to the head it is waiting on.
           for attempt in {1..36}; do
-            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+            pr=$(gh api graphql -F owner="$GITHUB_REPOSITORY_OWNER" -F name="${GITHUB_REPOSITORY#*/}" \
+              -F number="$PR_NUMBER" --jq '.data.repository.pullRequest' -f query='
+              query($owner:String!, $name:String!, $number:Int!) {
+                repository(owner:$owner, name:$name) {
+                  pullRequest(number:$number) {
+                    state isDraft lastEditedAt body baseRefName headRefOid mergeStateStatus mergeable
+                    commits(last:1) {
+                      totalCount
+                      nodes { commit { oid signature { isValid wasSignedByGitHub signer { login } } } }
+                    }
+                  }
+                }
+              }')
             if ! jq -e --slurpfile event "$GITHUB_EVENT_PATH" --arg sha "$HEAD_SHA" '
-              .state == "open" and .base.ref == "main" and .head.sha == $sha and
-              .commits == 1 and .draft == false and .body == $event[0].pull_request.body and
-              (.body | type == "string" and length > 0 and (test("Maintainer changes"; "i") | not))
+              .state == "OPEN" and .baseRefName == "main" and .headRefOid == $sha and
+              .isDraft == false and has("lastEditedAt") and .lastEditedAt == null and
+              .body == $event[0].pull_request.body and
+              (.body | type == "string" and length > 0 and (test("Maintainer changes"; "i") | not)) and
+              .commits.totalCount == 1 and
+              (.commits.nodes[0].commit | .oid == $sha and .signature.isValid == true and
+                .signature.wasSignedByGitHub == true and .signature.signer.login == "web-flow")
             ' <<< "$pr" >/dev/null; then
-              echo "PR changed or maintainer changes reported; manual review required."
+              echo "PR changed or provenance unverified; manual review required."
               exit 0
             fi
-            if jq -e '.mergeable == true and .mergeable_state == "clean"' <<< "$pr" >/dev/null; then
+            if jq -e '.mergeable == "MERGEABLE" and .mergeStateStatus == "CLEAN"' <<< "$pr" >/dev/null; then
+              # GitHub atomically compares the head SHA only. Base and body are
+              # checked immediately above and cannot be supplied as preconditions.
               gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
                 -f merge_method=squash -f sha="$HEAD_SHA" | jq -e '.merged == true'
               exit 0
