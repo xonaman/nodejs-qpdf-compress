@@ -3,7 +3,7 @@ name: Dependabot auto-merge
 on:
   pull_request:
     branches: [main]
-    types: [opened, reopened, synchronize, converted_to_draft, ready_for_review]
+    types: [opened, reopened, synchronize, edited, converted_to_draft, ready_for_review]
 
 permissions:
   contents: read
@@ -55,27 +55,76 @@ jobs:
       # Fail closed: the aggregate update type can hide an unknown type in a group.
       # Require every dependency to be a known patch or stable-major minor update,
       # with no reported maintainer change. Pre-1.0 minors are reviewed manually.
-      - name: Enable auto-merge for verified minor and patch updates
+      - name: Verify each version against the signed event commit
+        id: policy
         if: >-
           steps.metadata.outcome == 'success' &&
           (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
            steps.metadata.outputs.update-type == 'version-update:semver-minor')
         run: |
-          if ! jq -es 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[];
-            .maintainerChanges == false and
-            (.dependencyName | type == "string" and test("[^[:space:]]")) and
-            (.prevVersion | type == "string" and test("[^[:space:]]")) and
-            (.newVersion | type == "string" and test("[^[:space:]]")) and
-            (.updateType == "version-update:semver-patch" or
-             (.updateType == "version-update:semver-minor" and
-              (.prevVersion | type == "string" and test("^v?[1-9][0-9]*[.][0-9]+([.][0-9]+)?$"))))
-          ))' <<< "$UPDATED_DEPENDENCIES" >/dev/null; then
-            echo "Manual review required: missing or unrecognized metadata, pre-1.0 minor, major, or maintainer change."
-            exit 0
-          fi
-          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
+          gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA" > head.json
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import re
+          import sys
+
+          def require(condition):
+              if not condition:
+                  sys.exit("Unverified Dependabot update; manual review required")
+
+          with open("head.json") as source:
+              head = json.load(source)
+          require(head["sha"] == os.environ["HEAD_SHA"])
+          require(head["author"]["login"] == "dependabot[bot]")
+          require(head["commit"]["verification"]["verified"] is True)
+
+          # Bind every fetch-metadata result to the signed message at the event SHA.
+          # Accept only the standard grouped and single-dependency message formats.
+          message = head["commit"]["message"]
+          blocks = re.findall(r"^---\nupdated-dependencies:\n(.*?)^\.\.\.$", message, re.M | re.S)
+          require(len(blocks) == 1)
+          names = re.findall(r"^- dependency-name: (\S+)$", blocks[0], re.M)
+          updates = re.findall(r"^Updates `(\S+)` from (\S+) to (\S+)$", message, re.M)
+          if not updates and len(names) == 1:
+              pairs = re.findall(r"^Bumps .+ from (\S+) to (\S+)\.$", message, re.M)
+              updates = [(names[0], old, new) for old, new in pairs]
+
+          deps = json.loads(os.environ["UPDATED_DEPENDENCIES"])
+          require(isinstance(deps, list) and len(deps) == len(names) == len(updates) > 0)
+          require(blocks[0].count("- dependency-name:") == len(names))
+          release = re.compile(r"v?(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)")
+          for name, (package, old, new), dep in zip(names, updates, deps):
+              require(name == package == dep["dependencyName"])
+              require(dep["maintainerChanges"] is False)
+              require(old == dep["prevVersion"] and new == dep["newVersion"])
+              require(release.fullmatch(old) and release.fullmatch(new))
+              before = tuple(map(int, old.lstrip("v").split(".")))
+              after = tuple(map(int, new.lstrip("v").split(".")))
+              require(before < after and before[0] == after[0])
+              if before[1] == after[1]:
+                  require(dep["updateType"] == "version-update:semver-patch")
+              else:
+                  require(before[0] > 0 and dep["updateType"] == "version-update:semver-minor")
+          PYTHON
+          echo "verified=true" >> "$GITHUB_OUTPUT"
         env:
           UPDATED_DEPENDENCIES: ${{ steps.metadata.outputs.updated-dependencies-json }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge only the verified head
+        if: steps.policy.outputs.verified == 'true'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          jq -e --slurpfile event "$GITHUB_EVENT_PATH" --arg sha "$HEAD_SHA" '
+            .state == "open" and .base.ref == "main" and .head.sha == $sha and
+            .commits == 1 and .draft == false and .body == $event[0].pull_request.body and
+            (.body | type == "string" and length > 0 and (test("Maintainer changes"; "i") | not))
+          ' <<< "$pr" >/dev/null
+          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
