@@ -3,6 +3,7 @@ name: Dependabot auto-merge
 on:
   pull_request:
     branches: [main]
+    types: [opened, reopened, synchronize, converted_to_draft, ready_for_review]
 
 permissions:
   contents: read
@@ -10,17 +11,44 @@ permissions:
 jobs:
   auto-merge:
     if: >-
-      github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft
+      github.event.pull_request.head.repo.full_name == github.repository
+    concurrency:
+      group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
       pull-requests: write
     steps:
+      # A writer push can retain auto-merge from an earlier head. Revoke it
+      # before any eligibility checks, even for drafts or a non-bot push.
+      - name: Reset auto-merge and verify the current head
+        id: reset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          if jq -e '.auto_merge != null' <<< "$pr" >/dev/null; then
+            gh pr merge --disable-auto "$PR_URL"
+          fi
+          # fetch-metadata reads only the first commit.
+          if jq -e --arg sha "$HEAD_SHA" '
+            .state == "open" and .head.sha == $sha and .draft == false and .commits == 1
+          ' <<< "$pr" >/dev/null; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Fetch Dependabot metadata
+        if: >-
+          steps.reset.outputs.current == 'true' &&
+          github.actor == 'dependabot[bot]' &&
+          github.event.pull_request.commits == 1 &&
+          !github.event.pull_request.draft
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
@@ -29,11 +57,15 @@ jobs:
       # with no reported maintainer change. Pre-1.0 minors are reviewed manually.
       - name: Enable auto-merge for verified minor and patch updates
         if: >-
-          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-          steps.metadata.outputs.update-type == 'version-update:semver-minor'
+          steps.metadata.outcome == 'success' &&
+          (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+           steps.metadata.outputs.update-type == 'version-update:semver-minor')
         run: |
           if ! jq -es 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[];
             .maintainerChanges == false and
+            (.dependencyName | type == "string" and test("[^[:space:]]")) and
+            (.prevVersion | type == "string" and test("[^[:space:]]")) and
+            (.newVersion | type == "string" and test("[^[:space:]]")) and
             (.updateType == "version-update:semver-patch" or
              (.updateType == "version-update:semver-minor" and
               (.prevVersion | type == "string" and test("^v?[1-9][0-9]*[.][0-9]+([.][0-9]+)?$"))))
