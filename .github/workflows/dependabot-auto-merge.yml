@@ -17,7 +17,7 @@ jobs:
       group: dependabot-auto-merge-${{ github.event.pull_request.number }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 22
     permissions:
       contents: write
       pull-requests: write
@@ -118,13 +118,25 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
-          jq -e --slurpfile event "$GITHUB_EVENT_PATH" --arg sha "$HEAD_SHA" '
-            .state == "open" and .base.ref == "main" and .head.sha == $sha and
-            .commits == 1 and .draft == false and .body == $event[0].pull_request.body and
-            (.body | type == "string" and length > 0 and (test("Maintainer changes"; "i") | not))
-          ' <<< "$pr" >/dev/null
-          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
+          # A queued auto-merge survives a writer push. Wait without granting
+          # permission to merge a future head, then use the atomic SHA guard.
+          for attempt in {1..36}; do
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+            if ! jq -e --slurpfile event "$GITHUB_EVENT_PATH" --arg sha "$HEAD_SHA" '
+              .state == "open" and .base.ref == "main" and .head.sha == $sha and
+              .commits == 1 and .draft == false and .body == $event[0].pull_request.body and
+              (.body | type == "string" and length > 0 and (test("Maintainer changes"; "i") | not))
+            ' <<< "$pr" >/dev/null; then
+              echo "PR changed or maintainer changes reported; manual review required."
+              exit 0
+            fi
+            if jq -e '.mergeable == true and .mergeable_state == "clean"' <<< "$pr" >/dev/null; then
+              gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
+                -f merge_method=squash -f sha="$HEAD_SHA" | jq -e '.merged == true'
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "PR did not become clean within 18 minutes; leaving it open."
