@@ -39,7 +39,9 @@ QPDF documents its signing key in its [verification instructions](https://github
 the archived public key is from [the maintainer](https://q.ql.org/pubkey.asc).
 HarfBuzz's maintainer published his fingerprint in his
 [2014 identity proof](https://gist.github.com/behdad/10627382); the public key
-was obtained by full fingerprint from keys.openpgp.org. The verifier checks
+was obtained by full fingerprint from [Ubuntu's public keyserver](https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x2277650A4E8BDFE4B7F6BE419FEE04E5D3531115)
+and minimally exported, retaining the valid self-certified user IDs needed by
+GnuPG versions on GitHub runners. The verifier checks
 the full fingerprint in GnuPG's successful signature result, not a short
 key ID or mutable GitHub verification badge. Rotation or additional authorized
 signers require explicit review of the key and its fingerprint.
