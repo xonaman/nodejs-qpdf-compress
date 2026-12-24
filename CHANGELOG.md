@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- Build the Intel macOS prebuild on a native Intel runner, isolate native dependencies by host and target architecture, and require archive and installed-package runtime checks before release. This prevents a successful package upload when the linker has skipped incompatible ARM64 libraries.
+
 ## [0.8.2] - 2026-09-28
 
 ### Fixed
