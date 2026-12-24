@@ -78,10 +78,9 @@ jobs:
           - os: macos-latest
             platform: darwin
             arch: arm64
-          - os: macos-latest
+          - os: macos-26-intel
             platform: darwin
             arch: x64
-            cross: true
           - os: windows-2022
             platform: win32
             arch: x64
@@ -113,7 +112,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: deps
-          key: deps-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('scripts/download-mozjpeg.mjs', 'scripts/download-qpdf.mjs', 'scripts/download-harfbuzz.mjs', 'scripts/native-deps.json') }}
+          # New namespace: never restore archives from the old ARM-host/x64-target build.
+          key: deps-prebuild-v2-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-${{ hashFiles('scripts/download-mozjpeg.mjs', 'scripts/download-qpdf.mjs', 'scripts/download-harfbuzz.mjs', 'scripts/native-deps.json') }}
+
+      - name: Check native macOS host
+        if: matrix.platform == 'darwin'
+        run: node -e "if (process.platform !== 'darwin' || process.arch !== '${{ matrix.arch }}') process.exit(1)"
 
       - name: Build mozjpeg
         run: node scripts/download-mozjpeg.mjs
@@ -147,6 +151,10 @@ jobs:
         run: |
           tar czf "qpdf-compress-${{ github.ref_name }}-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz" \
             build/Release/qpdf_compress.node
+
+      - name: Verify the packaged macOS prebuild
+        if: matrix.platform == 'darwin'
+        run: node test/verify-macos-prebuild.mjs "qpdf-compress-${{ github.ref_name }}-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz" ${{ matrix.arch }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

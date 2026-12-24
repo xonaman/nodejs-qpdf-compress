@@ -75,3 +75,44 @@ jobs:
       - name: Validate PDF/A baseline
         if: runner.os == 'Linux' && matrix.node-version == 22
         run: npm run verify:pdfa
+
+  # Exercise the actual release tarball on Intel without publishing or using a
+  # cross-build. The original matrix (including Apple Silicon) remains intact.
+  macos-intel-prebuild:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check native Intel host
+        run: node -e "if (process.platform !== 'darwin' || process.arch !== 'x64') process.exit(1)"
+
+      - run: npm ci --ignore-scripts
+
+      - name: Cache native dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deps
+          key: deps-prebuild-v2-${{ runner.os }}-${{ runner.arch }}-x64-${{ hashFiles('scripts/download-mozjpeg.mjs', 'scripts/download-qpdf.mjs', 'scripts/download-harfbuzz.mjs', 'scripts/native-deps.json') }}
+
+      - name: Build the native Intel addon
+        run: |
+          npm run download
+          npx node-gyp rebuild --arch=x64
+          node scripts/bundle-lib.mjs
+
+      - run: npm test
+
+      - name: Package and verify the Intel prebuild without publishing
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          archive="qpdf-compress-v${version}-darwin-x64.tar.gz"
+          tar czf "$archive" build/Release/qpdf_compress.node
+          node test/verify-macos-prebuild.mjs "$archive" x64
