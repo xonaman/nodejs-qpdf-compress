@@ -22,6 +22,7 @@ import {
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { validateManifest } from './native-policy.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -57,7 +58,9 @@ export async function verifyPrebuild(tarPath, pinKey, pins) {
 
 /** Read the native-dependency manifest (scripts/native-deps.json). */
 export function loadManifest() {
-  return JSON.parse(readFileSync(join(import.meta.dirname, '..', 'native-deps.json'), 'utf8'));
+  return validateManifest(
+    JSON.parse(readFileSync(join(import.meta.dirname, '..', 'native-deps.json'), 'utf8')),
+  );
 }
 
 /**
