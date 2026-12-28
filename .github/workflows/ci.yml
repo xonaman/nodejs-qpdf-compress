@@ -14,7 +14,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native-provenance:
+    name: Native dependency provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: 24
+
+      - name: Test provenance policy
+        run: node --test scripts/test/*.test.mjs
+
+      - name: Verify native dependency provenance
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || "$BASE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+            echo 'Missing trusted base commit' >&2
+            exit 1
+          fi
+          baseline=$(mktemp)
+          trap 'rm -f "$baseline"' EXIT
+          git show "$BASE_SHA:scripts/native-deps.json" > "$baseline"
+          node scripts/verify-native-provenance.mjs --baseline "$baseline"
+
+      - name: Verify all pinned checksums
+        run: node scripts/verify-checksums.mjs --all
+
   test:
+    needs: native-provenance
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
@@ -51,12 +88,6 @@ jobs:
       - run: npm run lint:check
       - run: npm run typecheck
 
-      - name: Cache native dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: deps
-          key: deps-${{ runner.os }}-${{ hashFiles('scripts/download-mozjpeg.mjs', 'scripts/download-qpdf.mjs', 'scripts/download-harfbuzz.mjs', 'scripts/native-deps.json') }}
-
       - name: Build dependencies and native addon
         run: |
           node scripts/download-mozjpeg.mjs
@@ -69,6 +100,14 @@ jobs:
 
       - run: npm test
 
+      - name: Package and verify the ARM64 prebuild without publishing
+        if: runner.os == 'macOS' && matrix.node-version == 24
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          archive="qpdf-compress-v${version}-darwin-arm64.tar.gz"
+          tar czf "$archive" build/Release/qpdf_compress.node
+          node test/verify-macos-prebuild.mjs "$archive" arm64
+
       # veraPDF runs in its own container, pinned by digest, and is never linked
       # into the package — it is GPL-3.0 / MPL-2.0. One platform is enough: the
       # verdict is a property of the output bytes, not of the host.
@@ -79,6 +118,7 @@ jobs:
   # Exercise the actual release tarball on Intel without publishing or using a
   # cross-build. The original matrix (including Apple Silicon) remains intact.
   macos-intel-prebuild:
+    needs: native-provenance
     runs-on: macos-26-intel
     timeout-minutes: 60
     permissions:
@@ -86,7 +126,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: 22
           cache: npm
@@ -95,12 +135,6 @@ jobs:
         run: node -e "if (process.platform !== 'darwin' || process.arch !== 'x64') process.exit(1)"
 
       - run: npm ci --ignore-scripts
-
-      - name: Cache native dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: deps
-          key: deps-prebuild-v2-${{ runner.os }}-${{ runner.arch }}-x64-${{ hashFiles('scripts/download-mozjpeg.mjs', 'scripts/download-qpdf.mjs', 'scripts/download-harfbuzz.mjs', 'scripts/native-deps.json') }}
 
       - name: Build the native Intel addon
         run: |
