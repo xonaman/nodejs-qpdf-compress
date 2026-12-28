@@ -76,6 +76,8 @@
     "download:mozjpeg": "node scripts/download-mozjpeg.mjs",
     "download:qpdf": "node scripts/download-qpdf.mjs",
     "download:harfbuzz": "node scripts/download-harfbuzz.mjs",
+    "verify:provenance": "node scripts/verify-native-provenance.mjs",
+    "test:provenance": "node --test scripts/test/*.test.mjs",
     "verify:checksums": "node scripts/verify-checksums.mjs",
     "verify:pdfa": "tsc && node scripts/verify-pdfa.mjs",
     "test": "vitest run",

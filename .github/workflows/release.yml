@@ -9,7 +9,39 @@ permissions:
   contents: read
 
 jobs:
+  native-provenance:
+    name: Native dependency provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: 24
+
+      - name: Test provenance policy
+        run: node --test scripts/test/*.test.mjs
+
+      - name: Verify native dependency provenance
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          baseline=$(mktemp)
+          trap 'rm -f "$baseline"' EXIT
+          git show refs/remotes/origin/main:scripts/native-deps.json > "$baseline"
+          node scripts/verify-native-provenance.mjs --baseline "$baseline"
+
+      - name: Verify all pinned checksums
+        run: node scripts/verify-checksums.mjs --all
+
   test:
+    needs: native-provenance
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
@@ -43,12 +75,6 @@ jobs:
       - run: npm run format:check
       - run: npm run lint:check
       - run: npm run typecheck
-
-      - name: Cache native dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: deps
-          key: deps-${{ runner.os }}-${{ hashFiles('scripts/download-mozjpeg.mjs', 'scripts/download-qpdf.mjs', 'scripts/download-harfbuzz.mjs', 'scripts/native-deps.json') }}
 
       - name: Build dependencies and native addon
         run: |
@@ -108,12 +134,6 @@ jobs:
           VCPKG_ROOT: C:\vcpkg
 
       - run: npm ci --ignore-scripts
-
-      - name: Cache native dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: deps
-          key: deps-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('scripts/download-mozjpeg.mjs', 'scripts/download-qpdf.mjs', 'scripts/download-harfbuzz.mjs', 'scripts/native-deps.json') }}
 
       - name: Build mozjpeg
         run: node scripts/download-mozjpeg.mjs
@@ -195,12 +215,6 @@ jobs:
         with:
           platforms: ${{ matrix.docker-platform }}
 
-      - name: Cache native dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: deps
-          key: deps-linux-${{ matrix.platform-suffix || 'glibc' }}-${{ matrix.arch }}-${{ hashFiles('scripts/download-mozjpeg.mjs', 'scripts/download-qpdf.mjs', 'scripts/download-harfbuzz.mjs', 'scripts/native-deps.json') }}
-
       - name: Build in Docker
         timeout-minutes: 90
         run: |
@@ -215,6 +229,8 @@ jobs:
                 else
                   apt-get update && apt-get install -y cmake g++ zlib1g-dev nasm python3 make
                 fi &&
+                rm -rf deps build build-mozjpeg build-qpdf build-harfbuzz &&
+                rm -rf mozjpeg-[0-9]* qpdf-[0-9]* harfbuzz-[0-9]* &&
                 npm ci --ignore-scripts &&
                 node scripts/download-mozjpeg.mjs &&
                 node scripts/download-qpdf.mjs &&

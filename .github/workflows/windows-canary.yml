@@ -13,7 +13,39 @@ permissions:
   contents: read
 
 jobs:
+  native-provenance:
+    name: Native dependency provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: 24
+
+      - name: Test provenance policy
+        run: node --test scripts/test/*.test.mjs
+
+      - name: Verify native dependency provenance
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          baseline=$(mktemp)
+          trap 'rm -f "$baseline"' EXIT
+          git show refs/remotes/origin/main:scripts/native-deps.json > "$baseline"
+          node scripts/verify-native-provenance.mjs --baseline "$baseline"
+
+      - name: Verify all pinned checksums
+        run: node scripts/verify-checksums.mjs --all
+
   windows-latest:
+    needs: native-provenance
     name: Build on windows-latest
     runs-on: windows-latest
     timeout-minutes: 60

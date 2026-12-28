@@ -12,7 +12,7 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
       pull-requests: write
@@ -25,15 +25,43 @@ jobs:
         with:
           node-version: 24
 
+      - name: Test provenance policy
+        run: node --test scripts/test/*.test.mjs
+
       - name: Check upstream releases and re-pin
-        id: update
         run: node scripts/update-native-deps.mjs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Re-verify pinned checksums against upstream
-        if: steps.update.outputs.changed == 'true'
         run: node scripts/verify-checksums.mjs --all
+
+      - name: Describe verified dependency changes
+        id: update
+        run: |
+          if git diff --quiet -- scripts/native-deps.json; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo 'changed=true'
+              echo 'body<<PR_BODY_EOF'
+              echo 'Automated native dependency update.'
+              echo
+              for name in qpdf harfbuzz; do
+                from=$(git show HEAD:scripts/native-deps.json | jq -er --arg name "$name" '.[$name].version')
+                to=$(jq -er --arg name "$name" '.[$name].version' scripts/native-deps.json)
+                if [[ ! "$from" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$to" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                  exit 1
+                fi
+                if [[ "$from" != "$to" ]]; then
+                  printf -- '- **%s**: `%s` → `%s`\n' "$name" "$from" "$to"
+                fi
+              done
+              echo
+              echo 'Upstream OpenPGP signatures, independent recipe digests and pinned source checksums verified.'
+              echo 'PR_BODY_EOF'
+            } >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Open pull request
         if: steps.update.outputs.changed == 'true'
